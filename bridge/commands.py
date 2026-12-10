@@ -49,7 +49,8 @@ def owner_command(text, current_tag, owner_id, counts, head=None):
         return None, (f"Бот работает. Фильтр общего чата: {filter_description(current_tag)}\n"
                       f"В очереди: {counts.get('pending', 0)}\n"
                       f"Требуют исправления: {counts.get('failed', 0)}\n"
-                      f"Доставлено заданий: {counts.get('done', 0)}" + waiting)
+                      f"Доставлено полностью: {counts.get('done', 0)}\n"
+                      f"Доставлено с пометкой о большом файле: {counts.get('partial', 0)}" + waiting)
     if command == "/bridge_id":
         return None, f"Твой Telegram ID: {owner_id}"
     return None, HELP

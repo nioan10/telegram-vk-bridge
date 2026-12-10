@@ -101,6 +101,10 @@ class Store:
                 raise ConfigError("Эта база привязана к другим чатам, владельцу или ключу VK. "
                                   "Не меняйте маршрут существующей очереди; используйте новый DATA_DIR.")
             self.put("binding", binding)
+            # Old versions stopped before sending any VK part on this size error.
+            self.db.execute("""UPDATE jobs SET status='pending',due=0,attempts=0,error=NULL
+                               WHERE status='failed' AND error='Telegram: DOCUMENT_TOO_LARGE'
+                               AND plan IS NULL AND cursor=0""")
             if self.get("started_at") is None:
                 self.put("started_at", int(now if now is not None else time.time()))
             if self.get("hashtag") is None:
@@ -249,7 +253,7 @@ class Store:
         with self.db:
             self.db.execute("UPDATE jobs SET status=?,body='[]',plan=NULL,error=NULL WHERE id=?", (status, job_id))
             self.db.execute("DELETE FROM uploads WHERE job_id=?", (job_id,))
-            if status == "done":
+            if status in ("done", "partial"):
                 self.put("last_sent", int(time.time()))
 
     def failure(self, job, error, now=None):

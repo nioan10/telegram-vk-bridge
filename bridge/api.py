@@ -41,6 +41,11 @@ class NoRedirects(HTTPRedirectHandler):
         return None
 
 
+def file_too_big(payload):
+    description = str(payload.get("description", "")).casefold().removeprefix("bad request: ").strip()
+    return description in ("file is too big", "file is too large")
+
+
 class Transport:
     def __init__(self):
         self.opener = build_opener(NoRedirects())
@@ -58,6 +63,8 @@ class Transport:
             delay = 0
             try:
                 payload = json.loads(exc.read(65536))
+                if service == "Telegram" and url.endswith("/getFile") and exc.code == 400 and file_too_big(payload):
+                    raise APIError("Telegram", "FILE_TOO_BIG") from None
                 delay = int(payload.get("parameters", {}).get("retry_after", 0))
             except (ValueError, TypeError, AttributeError, OSError):
                 pass
@@ -97,6 +104,8 @@ class Telegram:
             raise APIError("Telegram", "INVALID_RESPONSE", True)
         if not result["ok"]:
             code = result.get("error_code", 0)
+            if method == "getFile" and code == 400 and file_too_big(result):
+                raise APIError("Telegram", "FILE_TOO_BIG")
             raise APIError("Telegram", code, code == 429 or code >= 500,
                            result.get("parameters", {}).get("retry_after", 0))
         return result["result"]
@@ -112,7 +121,15 @@ class Telegram:
         return self.download(file_id, MAX_STICKER_BYTES, "STICKER_TOO_LARGE")
 
     def document(self, file_id):
-        return self.download(file_id, MAX_DOCUMENT_BYTES, "DOCUMENT_TOO_LARGE")
+        try:
+            return self.download(file_id, MAX_DOCUMENT_BYTES, "DOCUMENT_TOO_LARGE")
+        except APIError as error:
+            if (error.service, error.code) in {
+                ("Telegram", "FILE_TOO_BIG"), ("Telegram file", "RESPONSE_TOO_LARGE"),
+                ("Telegram file", "HTTP_413"),
+            }:
+                raise APIError("Telegram", "DOCUMENT_TOO_LARGE") from None
+            raise
 
     def voice(self, file_id):
         return self.download(file_id, MAX_VOICE_BYTES, "VOICE_TOO_LARGE")

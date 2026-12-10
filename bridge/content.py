@@ -1,4 +1,4 @@
-from .api import MAX_PHOTO_BYTES, MAX_DOCUMENT_BYTES, MAX_VOICE_BYTES, APIError
+from .api import MAX_PHOTO_BYTES, MAX_VOICE_BYTES, APIError, document_filename
 
 
 UNSUPPORTED = {
@@ -85,6 +85,14 @@ def split_text(text, limit=3500):
     return chunks
 
 
+def oversized_document_note(document, source_chat, message_id):
+    name = document_filename(document["file_name"]) if document.get("file_name") else "Без имени"
+    note = f"Файл «{name}» остался в Telegram (лимит скачивания ботом — 20 МБ)."
+    if source_chat.startswith("-100") and source_chat[4:].isdecimal():
+        note += f" https://t.me/c/{source_chat[4:]}/{message_id}"
+    return note
+
+
 def render(items, config):
     items = sorted(items, key=lambda item: item["id"])
     texts = [item["text"] for item in items if item["text"]]
@@ -99,8 +107,6 @@ def render(items, config):
     photos = [item["photo"] for item in items if item["photo"]]
     if any(photo.get("file_size", 0) > MAX_PHOTO_BYTES for photo in photos):
         raise APIError("Telegram", "PHOTO_TOO_LARGE")
-    if any((item.get("document") or {}).get("file_size", 0) > MAX_DOCUMENT_BYTES for item in items):
-        raise APIError("Telegram", "DOCUMENT_TOO_LARGE")
     if any((item.get("voice") or {}).get("file_size", 0) > MAX_VOICE_BYTES for item in items):
         raise APIError("Telegram", "VOICE_TOO_LARGE")
     return text.strip(), photos

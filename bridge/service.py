@@ -4,9 +4,9 @@ import signal
 import threading
 import time
 
-from .api import APIError
+from .api import APIError, MAX_DOCUMENT_BYTES
 from .config import ConfigError
-from .content import render, split_text
+from .content import oversized_document_note, render, split_text
 from .stickers import convert_sticker
 from .state import Store, process_lock
 
@@ -62,6 +62,7 @@ def deliver(job, store, cfg, tg, vk, stop=None):
         items = json.loads(job["body"])
         text, photos = render(items, cfg)
         attachments = []
+        omitted_documents = []
         for photo in photos:
             if stop and stop.is_set():
                 return
@@ -99,7 +100,16 @@ def deliver(job, store, cfg, tg, vk, stop=None):
             key = "document:" + document["file_id"]
             attachment = store.upload(job["id"], key)
             if not attachment:
-                content = tg.document(document["file_id"])
+                try:
+                    if document.get("file_size", 0) > MAX_DOCUMENT_BYTES:
+                        raise APIError("Telegram", "DOCUMENT_TOO_LARGE")
+                    content = tg.document(document["file_id"])
+                except APIError as error:
+                    if (error.service, error.code) != ("Telegram", "DOCUMENT_TOO_LARGE"):
+                        raise
+                    source_chat = job["id"].partition(":")[0]
+                    omitted_documents.append(oversized_document_note(document, source_chat, item["id"]))
+                    continue
                 store.heartbeat()
                 attachment = vk.upload_document(cfg.vk_peer_id, content, document.get("file_name"))
                 store.upload(job["id"], key, attachment)
@@ -119,11 +129,15 @@ def deliver(job, store, cfg, tg, vk, stop=None):
                 attachment = vk.upload_voice(cfg.vk_peer_id, content, voice.get("mime_type"))
                 store.upload(job["id"], key, attachment)
             attachments.append(attachment)
+        if omitted_documents:
+            text = "\n\n".join(filter(None, [text, *omitted_documents]))
         chunks = split_text(text) or [""]
         plan = [{"text": chunk, "attachments": attachments[:10] if i == 0 else []}
                 for i, chunk in enumerate(chunks)]
         for i in range(10, len(attachments), 10):
             plan.append({"text": "", "attachments": attachments[i:i+10]})
+        if omitted_documents:
+            plan[0]["omitted_documents"] = len(omitted_documents)
         # Persist the exact payload and its deduplication IDs BEFORE the first send.
         plan = store.save_plan(job["id"], plan)
     for i in range(job["cursor"], len(plan)):
@@ -133,15 +147,20 @@ def deliver(job, store, cfg, tg, vk, stop=None):
         part = plan[i]
         vk.send(cfg.vk_peer_id, part["text"], part["attachments"], part["random_id"])
         store.advance(job["id"], i + 1)
-    store.finish(job["id"])
+    partial = bool(plan[0].get("omitted_documents"))
+    store.finish(job["id"], "partial" if partial else "done")
     logging.info("Доставлено: %s", job["id"])
     if job["id"].startswith(f"{cfg.telegram_owner_id}:"):
         try:
             items = json.loads(job["body"])
             has_missing = any(item["unsupported"] for item in items)
+            acknowledgement = "Отправлено в VK."
+            if partial:
+                acknowledgement = "Сообщение отправлено в VK. Файлы больше 20 МБ остались в Telegram; в VK есть пометка."
+            elif has_missing:
+                acknowledgement = "Отправлено в VK. Неподдерживаемые вложения пропущены; в копии есть пометка."
             tg.call("sendMessage", chat_id=cfg.telegram_owner_id,
-                    text=("Отправлено в VK. Неподдерживаемые вложения пропущены; в копии есть пометка."
-                          if has_missing else "Отправлено в VK."),
+                    text=acknowledgement,
                     reply_parameters=json.dumps({"message_id": items[0]["id"], "allow_sending_without_reply": True}))
         except APIError as error:
             # The VK delivery is already committed. Never resend it because an acknowledgement failed.
